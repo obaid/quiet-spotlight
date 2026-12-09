@@ -7,7 +7,7 @@
 
 ### Your Mac isn't slow. Spotlight is indexing your coding agents.
 
-![Before: Spotlight processes at ~120% CPU. After quiet-spotlight: ~6%.](docs/social-preview.png)
+![Spotlight at ~120% CPU while agents run; quiet-spotlight stops it indexing ~1.9M agent, toolchain and cache files.](docs/social-preview.png)
 
 Running a few Claude Code, Codex or Cursor agents and your MacBook crawls? Open
 **Activity Monitor** and sort by CPU. If `mds_stores`, `mds` or `mdsync` sit near the
@@ -64,14 +64,15 @@ can't read the file it stops and tells you; nothing is changed.
 
 ## Results
 
-| Spotlight CPU (mds + mds_stores + mdsync) | Before | After |
-|---|---|---|
-| A 24 GB Apple Silicon Mac running Codex and Claude Code all day | ~120% | ~6% |
+On a 24 GB Apple Silicon Mac running Codex and Claude Code all day:
 
-That machine also turned off indexing on its Time Machine disk at the same time (see
-[below](#time-machine-and-backup-disks)), so the two changes together produced this
-number. One machine is not a benchmark: run the read-only scan and look at the item
-counts on yours.
+- **Before:** Spotlight's processes (`mds`, `mds_stores`, `mdsync`) sat at **~120% CPU**.
+- **After:** the agent, toolchain and cache folders went from **~1.9 million** indexed
+  files to **0** (`~/.rbenv` 430k, `~/.gradle` 411k, Xcode 312k, `~/.nvm` 222k, ...).
+
+How much CPU you get back depends on what else is churning. Browsers are a big one:
+a busy Chrome profile can rewrite over a thousand cache files in ten minutes. Run the
+scan before and after and compare the "Spotlight right now" line.
 
 ## Prefer to do it by hand?
 

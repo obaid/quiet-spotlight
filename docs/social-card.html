@@ -51,11 +51,11 @@
   .before h2 { color: #ff6a55; }
   .after h2 { color: #40d680; }
   .row {
-    display: grid; grid-template-columns: 1fr 92px; align-items: center;
+    display: grid; grid-template-columns: 1fr auto; align-items: center;
     font: 500 20px/1 "SF Mono", Menlo, monospace;
     padding: 8px 0; border-top: 1px solid #22262c;
   }
-  .row b { text-align: right; font-weight: 700; }
+  .row b { text-align: right; font-weight: 700; white-space: nowrap; }
   .before b { color: #ff6a55; }
   .after b { color: #40d680; }
   .bar { height: 5px; border-radius: 3px; margin-top: 6px; grid-column: 1 / -1; }
@@ -74,18 +74,19 @@
   </div>
   <div class="right">
     <div class="panel before">
-      <h2>Before</h2>
+      <h2>Spotlight CPU while agents run</h2>
       <div class="row">mds_stores <b>~55%</b><div class="bar" style="width:55%"></div></div>
       <div class="row">mds <b>~38%</b><div class="bar" style="width:38%"></div></div>
       <div class="row">mdsync <b>~25%</b><div class="bar" style="width:25%"></div></div>
       <div class="total">Spotlight total: <b>~120% CPU</b></div>
     </div>
     <div class="panel after">
-      <h2>After quiet-spotlight</h2>
-      <div class="row">mds_stores <b>~2%</b><div class="bar" style="width:2%"></div></div>
-      <div class="row">mds <b>~4%</b><div class="bar" style="width:4%"></div></div>
-      <div class="row">mdsync <b>~0%</b><div class="bar" style="width:0%"></div></div>
-      <div class="total">Spotlight total: <b>~6% CPU</b></div>
+      <h2>Files Spotlight stops indexing</h2>
+      <div class="row">~/.rbenv <b>430k → 0</b></div>
+      <div class="row">~/.gradle <b>411k → 0</b></div>
+      <div class="row">Xcode <b>312k → 0</b></div>
+      <div class="row">~/.nvm <b>222k → 0</b></div>
+      <div class="total">All agent, toolchain &amp; cache folders: <b>~1.9M → 0</b></div>
     </div>
   </div>
 </body>
