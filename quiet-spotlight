@@ -1,0 +1,394 @@
+#!/bin/bash
+# quiet-spotlight: stop Spotlight from re-indexing the files coding agents
+# and dev toolchains churn through all day.
+#
+# https://github.com/obaid/quiet-spotlight  (MIT)
+#
+# Usage:
+#   quiet-spotlight                      scan: show what was found and what would change
+#   sudo quiet-spotlight apply [opts]    add the exclusions to Spotlight
+#   sudo quiet-spotlight undo            remove only the exclusions this tool added
+#
+# Options:
+#   --only <list>        categories to apply, comma separated: agents,toolchains,caches
+#                        (default: all three)
+#   --include-projects   also exclude project folders (~/Development, ~/code, ...).
+#                        Off by default: Spotlight, Finder search, Raycast and Alfred
+#                        will no longer find files inside them.
+#   --plist <path>       edit this plist instead of the system one (for testing)
+#   --home <path>        treat this folder as the user's home (for testing)
+#   -h, --help           show this help
+#
+# Bash 3.2 compatible (the bash that ships with macOS). No dependencies.
+
+set -u
+
+VERSION="0.1.0"
+SYSTEM_PLIST="/System/Volumes/Data/.Spotlight-V100/VolumeConfiguration.plist"
+
+# ---------------------------------------------------------------------------
+# Catalog: category|label|path relative to $HOME
+# Only folders that hold regenerable data or agent state belong here.
+# ---------------------------------------------------------------------------
+CATALOG='
+agents|Claude Code|.claude
+agents|Claude Code worktrees|.claude-worktrees
+agents|Claude desktop app|Library/Application Support/Claude
+agents|Codex CLI|.codex
+agents|Codex worktrees|.codex-workspaces
+agents|Codex app|Library/Application Support/Codex
+agents|Cursor agent|.cursor
+agents|Gemini CLI|.gemini
+agents|Windsurf / Codeium|.codeium
+agents|Windsurf|.windsurf
+agents|Aider|.aider
+agents|GitHub Copilot CLI|.copilot
+agents|Factory Droid|.factory
+agents|opencode|.local/share/opencode
+agents|opencode|.opencode
+agents|Continue|.continue
+agents|Goose|.config/goose
+agents|Goose|.goose
+agents|Grok CLI|.grok
+agents|Amp|.amp
+agents|Amp|.local/share/amp
+agents|Kiro|.kiro
+agents|Qwen Code|.qwen
+agents|Cline|.cline
+agents|Crush|.local/share/crush
+toolchains|nvm|.nvm
+toolchains|fnm|.fnm
+toolchains|Volta|.volta
+toolchains|pyenv|.pyenv
+toolchains|rbenv|.rbenv
+toolchains|asdf|.asdf
+toolchains|mise|.local/share/mise
+toolchains|Cargo|.cargo
+toolchains|rustup|.rustup
+toolchains|Go modules|go/pkg
+toolchains|Gradle|.gradle
+toolchains|Maven|.m2
+toolchains|Bun|.bun
+toolchains|Deno|.deno
+toolchains|Dart / Flutter pub|.pub-cache
+toolchains|Dart analysis server|.dartServer
+toolchains|CocoaPods|.cocoapods
+toolchains|Android|.android
+toolchains|Android SDK|Library/Android
+toolchains|SDKMAN|.sdkman
+toolchains|Miniconda|miniconda3
+toolchains|Anaconda|anaconda3
+toolchains|Expo|.expo
+caches|App caches|Library/Caches
+caches|~/.cache (uv, pip, Hugging Face)|.cache
+caches|npm|.npm
+caches|Yarn|.yarn
+caches|pnpm|Library/pnpm
+caches|pnpm store|.pnpm-store
+caches|Xcode (DerivedData, simulators)|Library/Developer
+caches|Ollama models|.ollama
+caches|LM Studio models|.lmstudio
+'
+
+PROJECT_DIRS='Development code Code src dev Projects projects workspace Workspace repos git GitHub'
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+if [ -t 1 ]; then
+  B=$'\033[1m'; DIM=$'\033[2m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; N=$'\033[0m'
+else
+  B=""; DIM=""; G=""; Y=""; R=""; N=""
+fi
+say()  { printf '%s\n' "$*"; }
+warn() { printf '%s\n' "${Y}warning:${N} $*" >&2; }
+die()  { printf '%s\n' "${R}error:${N} $*" >&2; exit 1; }
+
+usage() {
+  cat <<'HELP'
+quiet-spotlight: stop Spotlight from re-indexing what coding agents and toolchains churn.
+
+Usage:
+  quiet-spotlight                      scan: show what was found and what would change
+  sudo quiet-spotlight apply [opts]    add the exclusions to Spotlight
+  sudo quiet-spotlight undo            remove only the exclusions this tool added
+
+Options:
+  --only <list>        categories: agents,toolchains,caches (default: all three)
+  --include-projects   also exclude project folders (~/Development, ~/code, ...).
+                       You lose Spotlight/Finder/Raycast/Alfred search inside them.
+  --plist <path>       edit this plist instead of the system one (testing)
+  --home <path>        treat this folder as the user's home (testing)
+  -h, --help           show this help
+HELP
+}
+
+# The real user's home, even under sudo.
+resolve_home() {
+  if [ -n "${OPT_HOME:-}" ]; then printf '%s' "$OPT_HOME"; return; fi
+  local u="${SUDO_USER:-}"
+  if [ "$(id -u)" -eq 0 ] && [ -z "$u" ]; then
+    u="$(stat -f %Su /dev/console 2>/dev/null || true)"
+  fi
+  if [ -n "$u" ] && [ "$u" != "root" ]; then
+    dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '{print $2}'
+  else
+    printf '%s' "$HOME"
+  fi
+}
+
+category_enabled() {
+  case ",$OPT_ONLY," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+# Print "category|label|absolute path" for every folder that exists and is in scope.
+targets() {
+  local line cat label rel
+  printf '%s\n' "$CATALOG" | while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    cat="${line%%|*}"; line="${line#*|}"
+    label="${line%%|*}"; rel="${line#*|}"
+    category_enabled "$cat" || continue
+    [ -d "$USER_HOME/$rel" ] && printf '%s|%s|%s\n' "$cat" "$label" "$USER_HOME/$rel"
+  done
+  if [ "$OPT_PROJECTS" = 1 ]; then
+    local d
+    for d in $PROJECT_DIRS; do
+      [ -d "$USER_HOME/$d" ] && printf 'projects|Project folder|%s\n' "$USER_HOME/$d"
+    done
+  fi
+  return 0
+}
+
+# Current exclusion paths, one per line (empty if none).
+current_exclusions() {
+  local i=0 v
+  while v="$(plutil -extract "Exclusions.$i" raw -o - "$PLIST" 2>/dev/null)"; do
+    printf '%s\n' "$v"; i=$((i + 1))
+  done
+}
+
+has_exclusions_key() { plutil -extract Exclusions xml1 -o - "$PLIST" >/dev/null 2>&1; }
+
+is_excluded() {
+  # Excluded if the path itself or one of its parents is on the list.
+  local p="$1" e
+  while IFS= read -r e; do
+    [ -z "$e" ] && continue
+    case "$p/" in "${e%/}/"*) return 0 ;; esac
+  done <<EOF
+$EXCLUSIONS
+EOF
+  return 1
+}
+
+indexed_count() {
+  mdfind -onlyin "$1" -count 'kMDItemFSName == "*"' 2>/dev/null || printf '?'
+}
+
+# Fail closed unless the plist looks like what we expect.
+check_plist() {
+  # Without root the system plist (and its folder) can't even be stat'ed.
+  if [ "$PLIST" = "$SYSTEM_PLIST" ] && [ "$(id -u)" -ne 0 ]; then return 2; fi
+  [ -e "$PLIST" ] || die "Spotlight config not found at $PLIST"
+  if ! cat "$PLIST" >/dev/null 2>&1; then
+    if [ "$(id -u)" -ne 0 ]; then
+      return 2   # needs sudo
+    fi
+    die "Can't read $PLIST.
+Give your terminal app Full Disk Access (System Settings > Privacy & Security >
+Full Disk Access), restart the terminal, and try again. Or add the folders by
+hand in System Settings > Spotlight > Search Privacy."
+  fi
+  plutil -lint "$PLIST" >/dev/null 2>&1 || die "$PLIST is not a valid plist; not touching it."
+  if has_exclusions_key; then
+    plutil -extract Exclusions xml1 -o - "$PLIST" 2>/dev/null | grep -q '<array' \
+      || die "Exclusions in $PLIST is not an array; this macOS version is not supported."
+  fi
+  return 0
+}
+
+state_dir() {
+  if [ "$PLIST" = "$SYSTEM_PLIST" ]; then
+    printf '%s' "/Library/Application Support/quiet-spotlight"
+  else
+    printf '%s' "$(dirname "$PLIST")/.quiet-spotlight"
+  fi
+}
+
+restart_spotlight() {
+  [ "$PLIST" = "$SYSTEM_PLIST" ] || return 0
+  killall mds >/dev/null 2>&1 || true
+}
+
+# ---------------------------------------------------------------------------
+# commands
+# ---------------------------------------------------------------------------
+cmd_scan() {
+  say "${B}quiet-spotlight $VERSION${N}  macOS $(sw_vers -productVersion 2>/dev/null)  home: $USER_HOME"
+  local readable=1
+  check_plist || readable=0
+  if [ "$readable" = 1 ]; then
+    EXCLUSIONS="$(current_exclusions)"
+  else
+    EXCLUSIONS=""
+    say "${DIM}(Spotlight's exclusion list is root-only; run with sudo to see what is already excluded.)${N}"
+  fi
+  say ""
+  local cat label path last="" todo=0 n state
+  while IFS='|' read -r cat label path; do
+    [ -z "$cat" ] && continue
+    if [ "$cat" != "$last" ]; then say ""; say "${B}$cat${N}"; last="$cat"; fi
+    if [ "$readable" = 1 ] && is_excluded "$path"; then
+      state="${G}excluded${N}"
+    else
+      n="$(indexed_count "$path")"
+      if [ "$readable" = 0 ] && [ "$n" = 0 ]; then
+        state="${G}not indexed${N}"
+      else
+        state="${Y}indexed${N} ${DIM}(~$n items)${N}"
+        todo=$((todo + 1))
+      fi
+    fi
+    printf '  %-34s %-48s %s\n' "$label" "${path/#$USER_HOME/~}" "$state"
+  done <<EOF
+$(targets)
+EOF
+  say ""
+  if [ "$OPT_PROJECTS" = 0 ]; then
+    say "${DIM}Project folders are left alone. Add --include-projects to exclude them too"
+    say "(you lose Spotlight/Finder/Raycast search inside them).${N}"
+  fi
+  local tm
+  tm="$(tmutil destinationinfo 2>/dev/null | awk -F': ' '/Mount Point/{print $2}')"
+  if [ -n "$tm" ]; then
+    say ""
+    say "${B}Time Machine${N}"
+    while IFS= read -r p; do
+      [ -z "$p" ] && continue
+      printf '  %-34s %s\n' "$p" "$(mdutil -s "$p" 2>/dev/null | tail -1 | sed 's/^[[:space:]]*//')"
+    done <<EOF
+$tm
+EOF
+    say "  ${DIM}Not changed by this tool. See the README if this disk is indexed.${N}"
+  fi
+  say ""
+  if [ "$todo" -gt 0 ]; then
+    say "Run ${B}sudo $SELF apply${N} to exclude these folders from Spotlight."
+  else
+    say "${G}Nothing to do.${N}"
+  fi
+}
+
+cmd_apply() {
+  if [ "$PLIST" = "$SYSTEM_PLIST" ] && [ "$(id -u)" -ne 0 ]; then
+    die "apply needs root: sudo $SELF apply"
+  fi
+  check_plist || die "can't read $PLIST"
+  EXCLUSIONS="$(current_exclusions)"
+
+  local sd ts backup manifest added=0
+  sd="$(state_dir)"; mkdir -p "$sd" || die "can't create $sd"
+  ts="$(date +%Y%m%d-%H%M%S)"
+  backup="$sd/VolumeConfiguration-$ts.plist"
+  manifest="$sd/added.txt"
+  cp "$PLIST" "$backup" || die "backup failed; nothing changed"
+  say "Backup: $backup"
+
+  has_exclusions_key || plutil -insert Exclusions -array "$PLIST" || die "could not create Exclusions"
+
+  local cat label path
+  while IFS='|' read -r cat label path; do
+    [ -z "$cat" ] && continue
+    if is_excluded "$path"; then
+      say "  ${DIM}already excluded${N}  ${path/#$USER_HOME/~}"
+      continue
+    fi
+    if plutil -insert Exclusions -string "$path" -append "$PLIST"; then
+      printf '%s\n' "$path" >> "$manifest"
+      EXCLUSIONS="$EXCLUSIONS
+$path"
+      added=$((added + 1))
+      say "  ${G}excluded${N}          ${path/#$USER_HOME/~}  ${DIM}($label)${N}"
+    else
+      warn "could not add $path"
+    fi
+  done <<EOF
+$(targets)
+EOF
+  plutil -lint "$PLIST" >/dev/null 2>&1 || { cp "$backup" "$PLIST"; die "result failed validation; restored backup"; }
+  if [ "$added" -gt 0 ]; then
+    restart_spotlight
+    say ""
+    say "${G}Added $added exclusion(s).${N} Spotlight drops these from its index over the next few minutes;"
+    say "expect some indexer CPU while it does. Undo any time: sudo $SELF undo"
+  else
+    say ""
+    say "Nothing to add."
+  fi
+}
+
+cmd_undo() {
+  if [ "$PLIST" = "$SYSTEM_PLIST" ] && [ "$(id -u)" -ne 0 ]; then
+    die "undo needs root: sudo $SELF undo"
+  fi
+  check_plist || die "can't read $PLIST"
+  local sd manifest
+  sd="$(state_dir)"; manifest="$sd/added.txt"
+  [ -s "$manifest" ] || { say "Nothing to undo (no exclusions recorded by quiet-spotlight)."; return 0; }
+  cp "$PLIST" "$sd/VolumeConfiguration-before-undo-$(date +%Y%m%d-%H%M%S).plist" || die "backup failed; nothing changed"
+
+  # Delete from the highest index down so indexes stay valid.
+  local i=0 v removed=0 idx=""
+  while v="$(plutil -extract "Exclusions.$i" raw -o - "$PLIST" 2>/dev/null)"; do
+    if grep -qxF "$v" "$manifest"; then idx="$i $idx"; fi
+    i=$((i + 1))
+  done
+  for i in $idx; do
+    v="$(plutil -extract "Exclusions.$i" raw -o - "$PLIST")"
+    plutil -remove "Exclusions.$i" "$PLIST" && { removed=$((removed + 1)); say "  restored  ${v/#$USER_HOME/~}"; }
+  done
+  rm -f "$manifest"
+  restart_spotlight
+  say "Removed $removed exclusion(s). Exclusions you added yourself were left alone."
+}
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+[ "$(uname -s)" = "Darwin" ] || die "macOS only."
+MACOS_MAJOR="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)"
+[ "${MACOS_MAJOR:-0}" -ge 12 ] 2>/dev/null || die "needs macOS 12 or later."
+
+CMD="scan"; OPT_ONLY="agents,toolchains,caches"; OPT_PROJECTS=0; OPT_HOME=""; PLIST="$SYSTEM_PLIST"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    scan|apply|undo) CMD="$1" ;;
+    --only) [ $# -ge 2 ] || die "--only needs a value"; OPT_ONLY="$2"; shift ;;
+    --include-projects) OPT_PROJECTS=1 ;;
+    --plist) [ $# -ge 2 ] || die "--plist needs a path"; PLIST="$2"; shift ;;
+    --home) [ $# -ge 2 ] || die "--home needs a path"; OPT_HOME="$2"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --version) say "$VERSION"; exit 0 ;;
+    *) die "unknown argument: $1 (see --help)" ;;
+  esac
+  shift
+done
+case ",$OPT_ONLY," in
+  *[!a-z,]*) die "--only takes: agents,toolchains,caches" ;;
+esac
+
+case "$0" in
+  bash|-bash|sh|-sh|/bin/bash|/bin/sh) SELF="quiet-spotlight" ;;
+  *) SELF="$0" ;;
+esac
+
+USER_HOME="$(resolve_home)"
+[ -d "$USER_HOME" ] || die "home folder not found: $USER_HOME"
+
+case "$CMD" in
+  scan) cmd_scan ;;
+  apply) cmd_apply ;;
+  undo) cmd_undo ;;
+esac

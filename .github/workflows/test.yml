@@ -1,0 +1,20 @@
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: |
+          command -v shellcheck >/dev/null || brew install shellcheck
+          shellcheck quiet-spotlight tests/run.sh
+      - name: tests
+        run: bash tests/run.sh
+      - name: scan runs without sudo
+        run: ./quiet-spotlight
