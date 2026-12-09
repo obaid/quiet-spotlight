@@ -15,27 +15,26 @@ Search Privacy**). One command, reversible, no dependencies.
 ```
 $ ./quiet-spotlight
 agents
-  Claude Code            ~/.claude                       indexed (~17,876 items)
-  Cursor agent           ~/.cursor                       indexed (~32,875 items)
+  Claude Code            ~/.claude                       indexed (~17876 items)
+  Cursor agent           ~/.cursor                       indexed (~32875 items)
 toolchains
-  rbenv                  ~/.rbenv                        indexed (~430,313 items)
-  Gradle                 ~/.gradle                       indexed (~411,513 items)
-  nvm                    ~/.nvm                          indexed (~222,041 items)
+  rbenv                  ~/.rbenv                        indexed (~430313 items)
+  Gradle                 ~/.gradle                       indexed (~411513 items)
+  nvm                    ~/.nvm                          indexed (~222041 items)
 caches
-  Xcode (DerivedData…)   ~/Library/Developer             indexed (~311,683 items)
-  App caches             ~/Library/Caches                indexed (~135,244 items)
+  Xcode (DerivedData…)   ~/Library/Developer             indexed (~311683 items)
+  App caches             ~/Library/Caches                indexed (~135244 items)
 ...
 Run sudo ./quiet-spotlight apply to exclude these folders from Spotlight.
 ```
 
 ## Results
 
-On one 24 GB Apple Silicon Mac running Codex and Claude Code all day:
+Measured on a Mac running Codex and Claude Code all day:
 
-| | Spotlight CPU (mds + mds_stores + mdsync) |
-|---|---|
-| Before | ~120% sustained (mds_stores alone 30–68%) |
-| After  | ~2–4% |
+| Spotlight CPU (mds + mds_stores + mdsync) | Before | After |
+|---|---|---|
+| One 24 GB Apple Silicon Mac | ~120% sustained (mds_stores alone 30–68%) | ~2–4% |
 
 That machine also turned off indexing on its Time Machine disk at the same time (see
 [below](#time-machine-and-backup-disks)), so the two changes together produced this
@@ -45,7 +44,8 @@ item counts on yours.
 ## Install and run
 
 ```sh
-curl -fsSLO https://github.com/obaid/quiet-spotlight/releases/download/v0.1.0/quiet-spotlight
+curl -fsSLO \
+  https://github.com/obaid/quiet-spotlight/releases/download/v0.1.0/quiet-spotlight
 shasum -a 256 quiet-spotlight   # compare with the SHA-256 on the release page
 chmod +x quiet-spotlight
 
@@ -62,7 +62,7 @@ can't read the file it stops and tells you; nothing is changed.
 
 ### Options
 
-| | |
+| Option | What it does |
 |---|---|
 | `--only agents,toolchains,caches` | apply just some categories (default: all three) |
 | `--include-projects` | also exclude project folders: `~/Development`, `~/code`, `~/src`, `~/Projects`, ... |
@@ -129,7 +129,7 @@ Spotlight then drops those folders from its index over the next few minutes; exp
 some indexer CPU while it does.
 
 This file isn't a documented API. It's what System Settings writes. So far it's been
-tested on macOS 27 only, and Apple could change it in any release. The script checks
+tested on macOS 26 and 27, and Apple could change it in any release. The script checks
 its shape before every write and stops on anything unexpected. The manual fallback
 is always System Settings → Spotlight → Search Privacy → **+**.
 
