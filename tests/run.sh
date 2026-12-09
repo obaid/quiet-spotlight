@@ -117,5 +117,9 @@ mkdir -p "$T/shared2/.quiet-spotlight"; chmod 777 "$T/shared2/.quiet-spotlight";
 "$QS" --home "$H" --plist "$T/shared2/p.plist" apply >/dev/null 2>&1
 check "world-writable state dir refused" '[ $? -ne 0 ]'
 
+echo "piped (curl | bash) scan"
+out="$(bash -s -- --home "$H" --plist "$PL" scan < "$QS" 2>&1)"
+check "piped scan prints download + apply steps" 'grep -q "releases/latest/download/quiet-spotlight" <<<"$out" && grep -q "sudo ./quiet-spotlight apply" <<<"$out"'
+
 echo
 if [ "$fails" -eq 0 ]; then echo "all tests passed"; else echo "$fails test(s) failed"; exit 1; fi
