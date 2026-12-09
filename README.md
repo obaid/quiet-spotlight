@@ -48,16 +48,16 @@ caches
 ## Fix it
 
 ```sh
-curl -fsSLO \
-  https://github.com/obaid/quiet-spotlight/releases/latest/download/quiet-spotlight
-chmod +x quiet-spotlight
+U=https://github.com/obaid/quiet-spotlight/releases/latest/download
+curl -fsSLO $U/quiet-spotlight && curl -fsSLO $U/quiet-spotlight.sha256
+shasum -a 256 -c quiet-spotlight.sha256 && chmod +x quiet-spotlight
 
 sudo ./quiet-spotlight apply   # exclude them (backs up Spotlight's settings first)
 sudo ./quiet-spotlight undo    # changed your mind? removes exactly what it added
 ```
 
-Read the script before you run it with `sudo`; it's one bash file. SHA-256 checksums
-are on the [releases page](https://github.com/obaid/quiet-spotlight/releases).
+Read the script before you run it with `sudo`; it's one bash file, and the checksum
+step stops you if the download is incomplete or doesn't match the release.
 `apply` needs **Full Disk Access** for your terminal app (System Settings → Privacy &
 Security → Full Disk Access), because Spotlight's settings file is protected. If it
 can't read the file it stops and tells you; nothing is changed.
