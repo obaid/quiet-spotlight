@@ -45,7 +45,8 @@ item counts on yours.
 ## Install and run
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/obaid/quiet-spotlight/main/quiet-spotlight
+curl -fsSLO https://github.com/obaid/quiet-spotlight/releases/download/v0.1.0/quiet-spotlight
+shasum -a 256 quiet-spotlight   # compare with the SHA-256 on the release page
 chmod +x quiet-spotlight
 
 ./quiet-spotlight              # scan: read-only, shows what it would exclude
@@ -53,7 +54,7 @@ sudo ./quiet-spotlight apply   # add the exclusions
 sudo ./quiet-spotlight undo    # remove exactly what it added
 ```
 
-Read the script before you run it with `sudo`. It's one bash file, about 400 lines.
+Read the script before you run it with `sudo`. It's one bash file, about 500 lines.
 
 `apply` needs **Full Disk Access** for your terminal app (System Settings → Privacy &
 Security → Full Disk Access), because Spotlight's settings file is protected. If it
@@ -65,7 +66,7 @@ can't read the file it stops and tells you; nothing is changed.
 |---|---|
 | `--only agents,toolchains,caches` | apply just some categories (default: all three) |
 | `--include-projects` | also exclude project folders: `~/Development`, `~/code`, `~/src`, `~/Projects`, ... |
-| `--plist <path>` / `--home <path>` | run against a copy, for testing |
+| `--plist <path>` / `--home <path>` | run against a copy, for testing (refused under `sudo`) |
 
 ## What it excludes
 

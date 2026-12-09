@@ -83,5 +83,39 @@ check "non-array Exclusions rejected"     '[ "$(plutil -extract Exclusions raw -
 "$QS" --only 'agents;rm' scan >/dev/null 2>&1
 check "bad --only rejected"               '[ $? -ne 0 ]'
 
+echo "review fixes"
+resetx "$H/Pictures"; rm -rf "$T/.quiet-spotlight"
+run apply --only agent >/dev/null 2>&1
+check "--only typo is an error, not a no-op" '[ $? -ne 0 ] && ! has "$H/.claude"'
+"$QS" --home "$H/" --plist "$PL" apply --only agents >/dev/null 2>&1
+"$QS" --home "$H//" --plist "$PL" apply --only agents >/dev/null 2>&1
+check "trailing slash in --home adds no duplicates" '[ "$(excl | grep -ci "/\.claude$")" = 1 ] && ! excl | grep -q "//"'
+resetx "$H/PICTURES" "$(printf '%s' "$H/.CLAUDE")"; rm -rf "$T/.quiet-spotlight"
+run apply --only agents >/dev/null 2>&1
+check "case-different existing exclusion counts" '[ "$(excl | grep -ci "/\.claude$")" = 1 ]'
+resetx "/System/Volumes/Data$H/.codex"; rm -rf "$T/.quiet-spotlight"
+run apply --only agents >/dev/null 2>&1
+check "/System/Volumes/Data prefix counts" '! has "$H/.codex"'
+nbk() { find "$T/.quiet-spotlight" -name 'VolumeConfiguration-*' | wc -l | tr -d ' '; }
+nb="$(nbk)"
+run apply --only agents >/dev/null 2>&1
+check "no-op apply writes no backup" '[ "$(nbk)" = "$nb" ]'
+check "backups and state are private" '[ "$(stat -f %Lp "$T/.quiet-spotlight")" = 700 ] && [ -z "$(find "$T/.quiet-spotlight" -type f -perm +077)" ]'
+
+resetx "$H/Pictures"; rm -rf "$T/.quiet-spotlight"
+run apply --only agents >/dev/null 2>&1
+plutil -insert Exclusions.1 -integer 7 "$PL"     # non-string entry in the middle
+run undo >/dev/null 2>&1
+check "undo gets past a non-string entry" '! has "$H/.claude" && ! has "$H/Library/Application Support/Claude"'
+check "undo keeps user + non-string entries" 'has "$H/Pictures" && [ "$(plutil -extract Exclusions.1 raw -o - "$PL")" = 7 ]'
+
+mkdir -p "$T/shared"; ln -s "$T/elsewhere" "$T/shared/.quiet-spotlight"
+cp "$PL" "$T/shared/p.plist"
+"$QS" --home "$H" --plist "$T/shared/p.plist" apply >/dev/null 2>&1
+check "symlinked state dir refused" '[ $? -ne 0 ] && [ ! -e "$T/elsewhere" ]'
+mkdir -p "$T/shared2/.quiet-spotlight"; chmod 777 "$T/shared2/.quiet-spotlight"; cp "$PL" "$T/shared2/p.plist"
+"$QS" --home "$H" --plist "$T/shared2/p.plist" apply >/dev/null 2>&1
+check "world-writable state dir refused" '[ $? -ne 0 ]'
+
 echo
 if [ "$fails" -eq 0 ]; then echo "all tests passed"; else echo "$fails test(s) failed"; exit 1; fi

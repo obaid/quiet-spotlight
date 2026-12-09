@@ -123,17 +123,27 @@ Options:
 HELP
 }
 
+# Normalize a path for comparison: squeeze slashes, drop a trailing slash and the
+# /System/Volumes/Data firmlink prefix, and lowercase (APFS is case-insensitive by default).
+norm() {
+  printf '%s' "$1" | sed -e 's#//*#/#g' -e 's#^/System/Volumes/Data/#/#' -e 's#/$##' | tr '[:upper:]' '[:lower:]'
+}
+
+clean_path() { printf '%s' "$1" | sed -e 's#//*#/#g' -e 's#\(.\)/$#\1#'; }
+
 # The real user's home, even under sudo.
 resolve_home() {
-  if [ -n "${OPT_HOME:-}" ]; then printf '%s' "$OPT_HOME"; return; fi
-  local u="${SUDO_USER:-}"
+  if [ -n "${OPT_HOME:-}" ]; then clean_path "$OPT_HOME"; return; fi
+  local u="${SUDO_USER:-}" h=""
   if [ "$(id -u)" -eq 0 ] && [ -z "$u" ]; then
     u="$(stat -f %Su /dev/console 2>/dev/null || true)"
   fi
   if [ -n "$u" ] && [ "$u" != "root" ]; then
-    dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '{print $2}'
+    h="$(dscacheutil -q user -a name "$u" 2>/dev/null | sed -n 's/^dir: //p' | head -1)"
+    [ -n "$h" ] || die "could not look up the home folder of user '$u' (try --home)"
+    clean_path "$h"
   else
-    printf '%s' "$HOME"
+    clean_path "$HOME"
   fi
 }
 
@@ -161,22 +171,34 @@ targets() {
   return 0
 }
 
-# Current exclusion paths, one per line (empty if none).
-current_exclusions() {
+# "index|value" for each string entry in Exclusions. Non-string entries and
+# values containing a newline are skipped (never matched, never removed).
+exclusion_entries() {
   local i=0 v
-  while v="$(plutil -extract "Exclusions.$i" raw -o - "$PLIST" 2>/dev/null)"; do
-    printf '%s\n' "$v"; i=$((i + 1))
+  while plutil -extract "Exclusions.$i" xml1 -o - "$PLIST" >/dev/null 2>&1; do
+    if v="$(plutil -extract "Exclusions.$i" raw -o - "$PLIST" 2>/dev/null)"; then
+      case "$v" in *"
+"*) ;; *) printf '%s|%s\n' "$i" "$v" ;; esac
+    fi
+    i=$((i + 1))
   done
+}
+
+# Normalized exclusion paths, one per line.
+current_exclusions() {
+  local line
+  exclusion_entries | while IFS= read -r line; do norm "${line#*|}"; printf '\n'; done
 }
 
 has_exclusions_key() { plutil -extract Exclusions xml1 -o - "$PLIST" >/dev/null 2>&1; }
 
 is_excluded() {
   # Excluded if the path itself or one of its parents is on the list.
-  local p="$1" e
+  local p e
+  p="$(norm "$1")"
   while IFS= read -r e; do
     [ -z "$e" ] && continue
-    case "$p/" in "${e%/}/"*) return 0 ;; esac
+    case "$p/" in "$e/"*) return 0 ;; esac
   done <<EOF
 $EXCLUSIONS
 EOF
@@ -186,6 +208,8 @@ EOF
 indexed_count() {
   mdfind -onlyin "$1" -count 'kMDItemFSName == "*"' 2>/dev/null || printf '?'
 }
+
+short() { printf '%s' "${1/#"$USER_HOME"/~}"; }
 
 # Fail closed unless the plist looks like what we expect.
 check_plist() {
@@ -209,17 +233,35 @@ hand in System Settings > Spotlight > Search Privacy."
   return 0
 }
 
+# Private state folder for backups and the manifest. Refuses anything that
+# another user could have planted (symlinks, wrong owner, group/other-writable).
 state_dir() {
+  local sd
   if [ "$PLIST" = "$SYSTEM_PLIST" ]; then
-    printf '%s' "/Library/Application Support/quiet-spotlight"
+    sd="/Library/Application Support/quiet-spotlight"
   else
-    printf '%s' "$(dirname "$PLIST")/.quiet-spotlight"
+    sd="$(dirname "$PLIST")/.quiet-spotlight"
   fi
+  [ -L "$sd" ] && die "$sd is a symlink; refusing to use it"
+  [ -d "$sd" ] || mkdir -m 700 "$sd" || die "can't create $sd"
+  [ "$(stat -f %u "$sd")" = "$(id -u)" ] || die "$sd is owned by someone else; refusing to use it"
+  [ -n "$(find "$sd" -maxdepth 0 -perm +022 2>/dev/null)" ] && die "$sd is writable by other users; refusing to use it"
+  [ -L "$sd/added.txt" ] && die "$sd/added.txt is a symlink; refusing to use it"
+  printf '%s' "$sd"
+}
+
+backup_plist() {  # $1 = state dir, $2 = name tag
+  local b
+  b="$1/VolumeConfiguration-$2-$(date +%Y%m%d-%H%M%S)-$$.plist"
+  [ -e "$b" ] && die "backup $b already exists"
+  if ! { cp "$PLIST" "$b" && chmod 600 "$b"; }; then die "backup failed; nothing changed"; fi
+  printf '%s' "$b"
 }
 
 restart_spotlight() {
   [ "$PLIST" = "$SYSTEM_PLIST" ] || return 0
   killall mds >/dev/null 2>&1 || true
+  sleep 3
 }
 
 # ---------------------------------------------------------------------------
@@ -244,14 +286,17 @@ cmd_scan() {
       state="${G}excluded${N}"
     else
       n="$(indexed_count "$path")"
-      if [ "$readable" = 0 ] && [ "$n" = 0 ]; then
+      if [ "$readable" = 1 ]; then
+        state="${Y}not excluded${N} ${DIM}(~$n items indexed)${N}"
+        todo=$((todo + 1))
+      elif [ "$n" = 0 ]; then
         state="${G}not indexed${N}"
       else
         state="${Y}indexed${N} ${DIM}(~$n items)${N}"
         todo=$((todo + 1))
       fi
     fi
-    printf '  %-34s %-48s %s\n' "$label" "${path/#$USER_HOME/~}" "$state"
+    printf '  %-34s %-48s %s\n' "$label" "$(short "$path")" "$state"
   done <<EOF
 $(targets)
 EOF
@@ -288,45 +333,64 @@ cmd_apply() {
   check_plist || die "can't read $PLIST"
   EXCLUSIONS="$(current_exclusions)"
 
-  local sd ts backup manifest added=0
-  sd="$(state_dir)"; mkdir -p "$sd" || die "can't create $sd"
-  ts="$(date +%Y%m%d-%H%M%S)"
-  backup="$sd/VolumeConfiguration-$ts.plist"
-  manifest="$sd/added.txt"
-  cp "$PLIST" "$backup" || die "backup failed; nothing changed"
-  say "Backup: $backup"
-
-  has_exclusions_key || plutil -insert Exclusions -array "$PLIST" || die "could not create Exclusions"
-
-  local cat label path
+  # Plan first; write nothing if there is nothing to do.
+  local cat label path todo=""
   while IFS='|' read -r cat label path; do
     [ -z "$cat" ] && continue
     if is_excluded "$path"; then
-      say "  ${DIM}already excluded${N}  ${path/#$USER_HOME/~}"
-      continue
-    fi
-    if plutil -insert Exclusions -string "$path" -append "$PLIST"; then
-      printf '%s\n' "$path" >> "$manifest"
-      EXCLUSIONS="$EXCLUSIONS
-$path"
-      added=$((added + 1))
-      say "  ${G}excluded${N}          ${path/#$USER_HOME/~}  ${DIM}($label)${N}"
+      say "  ${DIM}already excluded${N}  $(short "$path")"
     else
-      warn "could not add $path"
+      todo="$todo$label|$path
+"
+      EXCLUSIONS="$EXCLUSIONS
+$(norm "$path")"
     fi
   done <<EOF
 $(targets)
 EOF
-  plutil -lint "$PLIST" >/dev/null 2>&1 || { cp "$backup" "$PLIST"; die "result failed validation; restored backup"; }
-  if [ "$added" -gt 0 ]; then
-    restart_spotlight
-    say ""
-    say "${G}Added $added exclusion(s).${N} Spotlight drops these from its index over the next few minutes;"
-    say "expect some indexer CPU while it does. Undo any time: sudo $SELF undo"
-  else
-    say ""
-    say "Nothing to add."
+  if [ -z "$todo" ]; then say ""; say "Nothing to add."; return 0; fi
+
+  local sd backup added="" n=0
+  sd="$(state_dir)" || exit 1
+  backup="$(backup_plist "$sd" apply)" || exit 1
+  say "Backup: $backup"
+  has_exclusions_key || plutil -insert Exclusions -array "$PLIST" || die "could not create Exclusions"
+
+  while IFS='|' read -r label path; do
+    [ -z "$path" ] && continue
+    if plutil -insert Exclusions -string "$path" -append "$PLIST"; then
+      added="$added$path
+"
+      n=$((n + 1))
+      say "  ${G}excluded${N}          $(short "$path")  ${DIM}($label)${N}"
+    else
+      warn "could not add $path"
+    fi
+  done <<EOF
+$todo
+EOF
+  if ! plutil -lint "$PLIST" >/dev/null 2>&1; then
+    cp "$backup" "$PLIST"; die "result failed validation; restored the backup, nothing changed"
   fi
+  # Record only what is really in the file now.
+  printf '%s' "$added" >> "$sd/added.txt" && chmod 600 "$sd/added.txt"
+  restart_spotlight
+
+  # Spotlight may rewrite its config on restart; make sure our entries survived.
+  EXCLUSIONS="$(current_exclusions)"
+  local missing=0
+  while IFS= read -r path; do
+    [ -z "$path" ] && continue
+    is_excluded "$path" || { warn "not in Spotlight's config after restart: $path"; missing=$((missing + 1)); }
+  done <<EOF
+$added
+EOF
+  say ""
+  if [ "$missing" -gt 0 ]; then
+    die "$missing exclusion(s) did not stick. Add them in System Settings > Spotlight > Search Privacy."
+  fi
+  say "${G}Added $n exclusion(s).${N} Spotlight drops these from its index over the next few minutes;"
+  say "expect some indexer CPU while it does. Undo any time: sudo $SELF undo"
 }
 
 cmd_undo() {
@@ -334,24 +398,54 @@ cmd_undo() {
     die "undo needs root: sudo $SELF undo"
   fi
   check_plist || die "can't read $PLIST"
-  local sd manifest
-  sd="$(state_dir)"; manifest="$sd/added.txt"
+  local sd manifest backup
+  sd="$(state_dir)" || exit 1; manifest="$sd/added.txt"
   [ -s "$manifest" ] || { say "Nothing to undo (no exclusions recorded by quiet-spotlight)."; return 0; }
-  cp "$PLIST" "$sd/VolumeConfiguration-before-undo-$(date +%Y%m%d-%H%M%S).plist" || die "backup failed; nothing changed"
 
-  # Delete from the highest index down so indexes stay valid.
-  local i=0 v removed=0 idx=""
-  while v="$(plutil -extract "Exclusions.$i" raw -o - "$PLIST" 2>/dev/null)"; do
-    if grep -qxF "$v" "$manifest"; then idx="$i $idx"; fi
-    i=$((i + 1))
-  done
+  # Indexes of entries this tool added (exact match), highest first.
+  local line i v idx=""
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    i="${line%%|*}"; v="${line#*|}"
+    grep -qxF -- "$v" "$manifest" && idx="$i $idx"
+  done <<EOF
+$(exclusion_entries)
+EOF
+  if [ -z "$idx" ]; then
+    rm -f "$manifest"
+    say "Nothing to undo (the recorded exclusions are no longer in Spotlight's config)."
+    return 0
+  fi
+
+  backup="$(backup_plist "$sd" undo)" || exit 1
+  local removed=0 failed=0
   for i in $idx; do
-    v="$(plutil -extract "Exclusions.$i" raw -o - "$PLIST")"
-    plutil -remove "Exclusions.$i" "$PLIST" && { removed=$((removed + 1)); say "  restored  ${v/#$USER_HOME/~}"; }
+    v="$(plutil -extract "Exclusions.$i" raw -o - "$PLIST" 2>/dev/null)"
+    if plutil -remove "Exclusions.$i" "$PLIST" 2>/dev/null; then
+      removed=$((removed + 1)); say "  restored  $(short "$v")"
+    else
+      failed=$((failed + 1)); warn "could not remove $v"
+    fi
   done
-  rm -f "$manifest"
+  if ! plutil -lint "$PLIST" >/dev/null 2>&1; then
+    cp "$backup" "$PLIST"; die "result failed validation; restored the backup, nothing changed"
+  fi
+
+  # Keep only manifest lines that are still present (failed removals).
+  local keep=""
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    v="${line#*|}"
+    grep -qxF -- "$v" "$manifest" && keep="$keep$v
+"
+  done <<EOF
+$(exclusion_entries)
+EOF
+  if [ -n "$keep" ]; then printf '%s' "$keep" > "$manifest"; else rm -f "$manifest"; fi
+
   restart_spotlight
   say "Removed $removed exclusion(s). Exclusions you added yourself were left alone."
+  [ "$failed" -eq 0 ] || die "$failed exclusion(s) could not be removed; run undo again or remove them in System Settings."
 }
 
 # ---------------------------------------------------------------------------
@@ -375,16 +469,24 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case ",$OPT_ONLY," in
-  *[!a-z,]*) die "--only takes: agents,toolchains,caches" ;;
-esac
+for c in $(printf '%s' "$OPT_ONLY" | tr ',' ' '); do
+  case "$c" in agents|toolchains|caches) ;; *) die "--only takes: agents,toolchains,caches (got '$c')" ;; esac
+done
+[ -n "$(printf '%s' "$OPT_ONLY" | tr -d ', ')" ] || die "--only takes: agents,toolchains,caches"
+
+# --plist/--home are for testing. As root they could point root at files in shared
+# folders, so they need an explicit opt-in there.
+if [ "$(id -u)" -eq 0 ] && { [ -n "$OPT_HOME" ] || [ "$PLIST" != "$SYSTEM_PLIST" ]; } \
+   && [ "${QUIET_SPOTLIGHT_TEST:-}" != 1 ]; then
+  die "--plist and --home are for testing and are refused under sudo."
+fi
 
 case "$0" in
   bash|-bash|sh|-sh|/bin/bash|/bin/sh) SELF="quiet-spotlight" ;;
   *) SELF="$0" ;;
 esac
 
-USER_HOME="$(resolve_home)"
+USER_HOME="$(resolve_home)" || exit 1
 [ -d "$USER_HOME" ] || die "home folder not found: $USER_HOME"
 
 case "$CMD" in
