@@ -1,19 +1,37 @@
 # quiet-spotlight
 
-**Stop Spotlight from melting your Mac while coding agents run.**
+[![test](https://github.com/obaid/quiet-spotlight/actions/workflows/test.yml/badge.svg)](https://github.com/obaid/quiet-spotlight/actions/workflows/test.yml)
+[![release](https://img.shields.io/github/v/release/obaid/quiet-spotlight)](https://github.com/obaid/quiet-spotlight/releases/latest)
+![macOS 12+](https://img.shields.io/badge/macOS-12%2B-black)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Claude Code, Codex, Cursor, Gemini CLI and friends write thousands of files a minute:
-session logs, worktrees, checkpoints, package installs, build caches. macOS Spotlight
-tries to index every one of them. On a busy dev machine that means `mds_stores`,
-`mds` and `mdsync` sitting at 50–100%+ CPU all day, fans on, and everything else
-feeling slow.
+### Your Mac isn't slow. Spotlight is indexing your coding agents.
 
-`quiet-spotlight` finds the agent, toolchain and cache folders on your Mac and adds
-them to Spotlight's exclusion list (the same list as **System Settings → Spotlight →
-Search Privacy**). One command, reversible, no dependencies.
+![Spotlight at ~120% CPU while agents run; quiet-spotlight stops it indexing ~1.9M agent, toolchain and cache files.](docs/social-preview.png)
+
+Running a few Claude Code, Codex or Cursor agents and your MacBook crawls? Open
+**Activity Monitor** and sort by CPU. If `mds_stores`, `mds` or `mdsync` sit near the
+top, Spotlight is chasing every session log, worktree, checkpoint and package cache
+your agents write: hundreds of thousands of files you'll never search for with ⌘Space.
+
+`quiet-spotlight` finds those folders and tells Spotlight to skip them.
+One script, no dependencies, undo built in.
+
+## 10-second check
+
+Read-only, no `sudo`, changes nothing:
+
+```sh
+curl -fsSL \
+  https://raw.githubusercontent.com/obaid/quiet-spotlight/main/quiet-spotlight | bash
+```
+
+It shows how much CPU Spotlight is burning right now, then every agent, toolchain and
+cache folder on your Mac and how many of its files Spotlight has indexed:
 
 ```
-$ ./quiet-spotlight
+Spotlight right now: 134% CPU (mds, mds_stores, mdsync, mdworker)
+
 agents
   Claude Code            ~/.claude                       indexed (~17876 items)
   Cursor agent           ~/.cursor                       indexed (~32875 items)
@@ -25,42 +43,51 @@ caches
   Xcode (DerivedData…)   ~/Library/Developer             indexed (~311683 items)
   App caches             ~/Library/Caches                indexed (~135244 items)
 ...
-Run sudo ./quiet-spotlight apply to exclude these folders from Spotlight.
 ```
 
-## Results
-
-Measured on a Mac running Codex and Claude Code all day:
-
-| Spotlight CPU (mds + mds_stores + mdsync) | Before | After |
-|---|---|---|
-| One 24 GB Apple Silicon Mac | ~120% sustained (mds_stores alone 30–68%) | ~2–4% |
-
-That machine also turned off indexing on its Time Machine disk at the same time (see
-[below](#time-machine-and-backup-disks)), so the two changes together produced this
-number. One machine is not a benchmark: run `quiet-spotlight` first and look at the
-item counts on yours.
-
-## Install and run
+## Fix it
 
 ```sh
-curl -fsSLO \
-  https://github.com/obaid/quiet-spotlight/releases/download/v0.1.0/quiet-spotlight
-shasum -a 256 quiet-spotlight   # compare with the SHA-256 on the release page
-chmod +x quiet-spotlight
+U=https://github.com/obaid/quiet-spotlight/releases/latest/download
+curl -fsSLO $U/quiet-spotlight && curl -fsSLO $U/quiet-spotlight.sha256
+shasum -a 256 -c quiet-spotlight.sha256 && chmod +x quiet-spotlight
 
-./quiet-spotlight              # scan: read-only, shows what it would exclude
-sudo ./quiet-spotlight apply   # add the exclusions
-sudo ./quiet-spotlight undo    # remove exactly what it added
+sudo ./quiet-spotlight apply   # exclude them (backs up Spotlight's settings first)
+sudo ./quiet-spotlight undo    # changed your mind? removes exactly what it added
 ```
 
-Read the script before you run it with `sudo`. It's one bash file, about 500 lines.
-
+Read the script before you run it with `sudo`; it's one bash file, and the checksum
+step stops you if the download is incomplete or doesn't match the release.
 `apply` needs **Full Disk Access** for your terminal app (System Settings → Privacy &
 Security → Full Disk Access), because Spotlight's settings file is protected. If it
 can't read the file it stops and tells you; nothing is changed.
 
-### Options
+## Results
+
+On a 24 GB Apple Silicon Mac running Codex and Claude Code all day:
+
+- **Before:** Spotlight's processes (`mds`, `mds_stores`, `mdsync`) sat at **~120% CPU**.
+- **After:** the agent, toolchain and cache folders went from **~1.9 million** indexed
+  files to **0** (`~/.rbenv` 430k, `~/.gradle` 411k, Xcode 312k, `~/.nvm` 222k, ...).
+
+How much CPU you get back depends on what else is churning. Browsers are a big one:
+a busy Chrome profile can rewrite over a thousand cache files in ten minutes. Run the
+scan before and after and compare the "Spotlight right now" line.
+
+## Prefer to do it by hand?
+
+This started from [a post by @blewtheapex](https://x.com/blewtheapex/status/2130659057555980774),
+which has the manual version:
+
+- **System Settings → Spotlight → Search Privacy → +** and add the folder.
+  Press ⌘⇧. in the picker to see hidden folders like `~/.claude`.
+- Put agent worktrees in a folder whose name ends in `.noindex`; Spotlight skips it.
+- Exclude worktrees and build output from Time Machine too: your code is in git.
+
+`quiet-spotlight` does the first one for about 60 known agent, toolchain and cache
+folders at once, and can undo it.
+
+## Options
 
 | Option | What it does |
 |---|---|

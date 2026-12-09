@@ -23,7 +23,7 @@
 
 set -u
 
-VERSION="0.1.0"
+VERSION="0.1.1"
 SYSTEM_PLIST="/System/Volumes/Data/.Spotlight-V100/VolumeConfiguration.plist"
 
 # ---------------------------------------------------------------------------
@@ -205,6 +205,14 @@ EOF
   return 1
 }
 
+# Combined CPU of Spotlight's processes right now (ps's short-term average).
+spotlight_cpu() {
+  LC_ALL=C ps -Ao pcpu=,comm= 2>/dev/null | awk '
+    { n = split($2, a, "/"); c = a[n] }
+    c == "mds" || c == "mds_stores" || c == "mdsync" || c == "mdworker" || c == "mdworker_shared" { s += $1 }
+    END { printf "%.0f", s }'
+}
+
 indexed_count() {
   mdfind -onlyin "$1" -count 'kMDItemFSName == "*"' 2>/dev/null || printf '?'
 }
@@ -269,6 +277,12 @@ restart_spotlight() {
 # ---------------------------------------------------------------------------
 cmd_scan() {
   say "${B}quiet-spotlight $VERSION${N}  macOS $(sw_vers -productVersion 2>/dev/null)  home: $USER_HOME"
+  local cpu; cpu="$(spotlight_cpu)"
+  if [ "${cpu:-0}" -ge 20 ]; then
+    say "Spotlight right now: ${Y}${cpu}% CPU${N} ${DIM}(mds, mds_stores, mdsync, mdworker)${N}"
+  else
+    say "Spotlight right now: ${G}${cpu}% CPU${N}"
+  fi
   local readable=1
   check_plist || readable=0
   if [ "$readable" = 1 ]; then
@@ -319,8 +333,17 @@ EOF
     say "  ${DIM}Not changed by this tool. See the README if this disk is indexed.${N}"
   fi
   say ""
-  if [ "$todo" -gt 0 ]; then
-    say "Run ${B}sudo $SELF apply${N} to exclude these folders from Spotlight."
+  local args=""
+  [ "$OPT_ONLY" = "agents,toolchains,caches" ] || args="$args --only $OPT_ONLY"
+  [ "$OPT_PROJECTS" = 1 ] && args="$args --include-projects"
+  if [ "$todo" -gt 0 ] && [ "$PIPED" = 1 ]; then
+    say "To exclude these folders from Spotlight:"
+    say "  curl -fsSLO $RELEASE_URL"
+    say "  curl -fsSLO $RELEASE_URL.sha256"
+    say "  shasum -a 256 -c quiet-spotlight.sha256 && chmod +x quiet-spotlight"
+    say "  ${B}sudo ./quiet-spotlight apply$args${N}"
+  elif [ "$todo" -gt 0 ]; then
+    say "Run ${B}sudo $SELF apply$args${N} to exclude these folders from Spotlight."
   else
     say "${G}Nothing to do.${N}"
   fi
@@ -481,8 +504,10 @@ if [ "$(id -u)" -eq 0 ] && { [ -n "$OPT_HOME" ] || [ "$PLIST" != "$SYSTEM_PLIST"
   die "--plist and --home are for testing and are refused under sudo."
 fi
 
-case "$0" in
-  bash|-bash|sh|-sh|/bin/bash|/bin/sh) SELF="quiet-spotlight" ;;
+RELEASE_URL="https://github.com/obaid/quiet-spotlight/releases/latest/download/quiet-spotlight"
+PIPED=0
+case "${0##*/}" in
+  bash|-bash|sh|-sh) SELF="quiet-spotlight"; PIPED=1 ;;
   *) SELF="$0" ;;
 esac
 
